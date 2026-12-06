@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"fastdl"
 )
@@ -41,10 +43,10 @@ func main() {
 
 	err := wails.Run(&options.App{
 		Title:     "YT Blaze",
-		Width:     1280,
-		Height:    800,
-		MinWidth:  1024,
-		MinHeight: 700,
+		Width:     1400,
+		Height:    900,
+		MinWidth:  1160,
+		MinHeight: 760,
 		// Native Windows chrome: real title bar with min / max / close and the
 		// flame icon. The UI below is full-bleed content, no fake frame.
 		AssetServer:      &assetserver.Options{Assets: frontendFS},
@@ -155,7 +157,28 @@ func (a *App) APIBase() string {
 }
 
 // OutputDir returns the folder finished downloads land in.
-func (a *App) OutputDir() string { return a.cfg.OutputDir }
+func (a *App) OutputDir() string {
+	a.mu.Lock()
+	b := a.backend
+	a.mu.Unlock()
+	if b != nil {
+		return b.OutputDir()
+	}
+	return a.cfg.OutputDir
+}
+
+// PickOutputDir opens the native folder chooser and returns the selection.
+// An empty string means the user cancelled.
+func (a *App) PickOutputDir(current string) (string, error) {
+	if current == "" {
+		current = a.OutputDir()
+	}
+	return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title:                "Choose where downloads land",
+		DefaultDirectory:     current,
+		CanCreateDirectories: true,
+	})
+}
 
 // InitError returns a non-empty message when backend boot failed outright.
 func (a *App) InitError() string {
@@ -166,11 +189,12 @@ func (a *App) InitError() string {
 
 // ShowOutputDir reveals the downloads folder in Explorer (folder selected).
 func (a *App) ShowOutputDir() error {
-	if err := a.cfg.EnsureOutputDir(); err != nil {
+	dir := a.OutputDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	// quotes so paths with spaces (e.g. Downloads\YT Blender) survive explorer's parser
-	return exec.Command("explorer", "/select,\""+a.cfg.OutputDir+"\"").Start()
+	// quotes so paths with spaces survive explorer's parser
+	return exec.Command("explorer", "/select,\""+dir+"\"").Start()
 }
 
 // shutdown stops the backend and its aria2 daemon.

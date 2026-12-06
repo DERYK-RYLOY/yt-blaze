@@ -6,6 +6,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +24,9 @@ type Backend struct {
 	aria2   *aria2Daemon
 	router  *gin.Engine
 
+	settingsMu sync.RWMutex
+	settings   Settings
+
 	sseMu      sync.Mutex
 	sseClients map[chan []byte]struct{}
 
@@ -27,8 +35,14 @@ type Backend struct {
 
 // NewBackend sets up tools (yt-dlp, ffmpeg, aria2) and builds the API.
 func NewBackend(cfg *Config) (*Backend, error) {
+	settings := LoadSettings()
+	if cfg.OutputDir == "" {
+		cfg.OutputDir = settings.OutputDir
+	}
+
 	b := &Backend{
 		cfg:        cfg,
+		settings:   settings,
 		history:    LoadHistory(cfg.OutputDir),
 		sseClients: make(map[chan []byte]struct{}),
 	}
@@ -38,9 +52,17 @@ func NewBackend(cfg *Config) (*Backend, error) {
 		log.Printf("tool setup warning: %v", err)
 	}
 
-	// Start aria2 RPC daemon when the binary is available.
+	// Start aria2 RPC daemon when the binary is available. A stale daemon can
+	// still own the default port (crash / killed parent), so fall back to a
+	// free port instead of silently dropping to the native engine.
 	if cfg.Aria2cPath != "" {
 		daemon, err := StartAria2(cfg.Aria2cPath, cfg.Aria2Port, cfg.Aria2Secret)
+		if err != nil {
+			if alt, perr := pickFreePort(); perr == nil {
+				cfg.Aria2Port = alt
+				daemon, err = StartAria2(cfg.Aria2cPath, cfg.Aria2Port, cfg.Aria2Secret)
+			}
+		}
 		if err != nil {
 			log.Printf("aria2 daemon warning: %v (will use native engine)", err)
 		} else {
@@ -48,8 +70,10 @@ func NewBackend(cfg *Config) (*Backend, error) {
 		}
 	}
 
-	b.manager = NewDownloadManager(cfg, b.aria2, b.history)
+	b.manager = NewDownloadManager(cfg, b.aria2, b.history, b.getSettings)
 	b.manager.onUpdate = b.broadcastProgress
+
+	_ = os.MkdirAll(settings.OutputDir, 0755)
 
 	b.buildRouter()
 	return b, nil
@@ -73,51 +97,104 @@ func (b *Backend) Shutdown() {
 	}
 }
 
-// ProgressEvent is what /api/progress/stream emits — drives the speedometer,
-// progress bar, and the logo shimmer ray.
+// getSettings returns a copy of the current settings.
+func (b *Backend) getSettings() Settings {
+	b.settingsMu.RLock()
+	defer b.settingsMu.RUnlock()
+	return b.settings
+}
+
+// OutputDir returns the live downloads folder (settings-aware).
+func (b *Backend) OutputDir() string {
+	return b.getSettings().OutputDir
+}
+
+// applySettings persists new settings and applies them to the running app.
+func (b *Backend) applySettings(s Settings) (Settings, error) {
+	saved, err := SaveSettings(s)
+	if err != nil {
+		return b.getSettings(), err
+	}
+	b.settingsMu.Lock()
+	b.settings = saved
+	b.settingsMu.Unlock()
+
+	b.cfg.OutputDir = saved.OutputDir
+	_ = os.MkdirAll(saved.OutputDir, 0755)
+	if b.manager != nil {
+		b.manager.ApplySettings()
+	}
+	return saved, nil
+}
+
+// ProgressEvent is what /api/progress/stream emits. It carries the full
+// in-memory download list so the queue UI can render parallel downloads, and
+// terminal states (finished / failed / cancelled) so the client always gets
+// a final event instead of a silent "idle".
 type ProgressEvent struct {
-	Active   bool          `json:"active"` // any download running → shimmer ray on
-	Progress float64       `json:"progress"`
-	Speed    string        `json:"speed"`
-	SpeedBps int64         `json:"speed_bps"`
-	ETA      string        `json:"eta"`
-	Status   string        `json:"status"`
-	Title    string        `json:"title,omitempty"`
-	Download *DownloadInfo `json:"download,omitempty"`
+	Active      bool            `json:"active"`
+	ActiveCount int             `json:"active_count"`
+	Progress    float64         `json:"progress"`
+	Speed       string          `json:"speed"`
+	SpeedBps    int64           `json:"speed_bps"`
+	ETA         string          `json:"eta"`
+	Status      string          `json:"status"`
+	Title       string          `json:"title,omitempty"`
+	Download    *DownloadInfo   `json:"download,omitempty"`
+	Downloads   []*DownloadInfo `json:"downloads"`
 }
 
 // currentEvent builds the aggregate progress event from the manager.
 func (b *Backend) currentEvent() ProgressEvent {
-	prog, active := b.manager.ActiveProgress()
-	speed := b.manager.ActiveSpeedBps()
+	list := b.manager.ListDownloads()
 
-	ev := ProgressEvent{
-		Active:   active,
-		Progress: prog,
-		Speed:    humanSpeed(speed),
-		SpeedBps: speed,
-		ETA:      humanETA(0, speed), // refined per-download below
-	}
-
-	// find the most relevant active download for title/eta/detail
-	var best *DownloadInfo
-	b.manager.mu.RLock()
-	for _, d := range b.manager.downloads {
+	var speed int64
+	activeCount := 0
+	var featured *DownloadInfo
+	for _, d := range list {
+		if d.IsActive() {
+			activeCount++
+		}
+		if d.Status == "downloading" {
+			speed += d.SpeedBps
+		}
 		switch d.Status {
-		case "pending", "resolving", "downloading", "merging":
-			if best == nil || d.Progress > best.Progress {
-				snap := *d
-				best = &snap
+		case "downloading", "merging":
+			if featured == nil || d.UpdatedAt.After(featured.UpdatedAt) {
+				featured = d
 			}
 		}
 	}
-	b.manager.mu.RUnlock()
+	if featured == nil {
+		for _, d := range list {
+			if d.IsActive() {
+				featured = d
+				break
+			}
+		}
+	}
+	if featured == nil && len(list) > 0 {
+		// No active work: surface the most recently updated terminal item so
+		// the client can show "finished" / "failed" / "cancelled".
+		featured = list[0]
+	}
 
-	if best != nil {
-		ev.Status = best.Status
-		ev.Title = best.Title
-		ev.ETA = best.ETA
-		ev.Download = best
+	ev := ProgressEvent{
+		Active:      activeCount > 0,
+		ActiveCount: activeCount,
+		Speed:       humanSpeed(speed),
+		SpeedBps:    speed,
+		Downloads:   list,
+	}
+	if featured != nil {
+		ev.Status = featured.Status
+		ev.Title = featured.Title
+		ev.ETA = featured.ETA
+		ev.Progress = featured.Progress
+		ev.Download = featured
+		if ev.ETA == "" {
+			ev.ETA = "—"
+		}
 	} else {
 		ev.Status = "idle"
 		ev.ETA = "—"
@@ -151,7 +228,7 @@ func (b *Backend) buildRouter() {
 	// CORS for the webview/dev server.
 	r.Use(func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
@@ -164,10 +241,7 @@ func (b *Backend) buildRouter() {
 	{
 		// Health: reports which engines are live (drives the GO/YTDLP badges).
 		api.GET("/health", func(c *gin.Context) {
-			aria2OK := false
-			if b.aria2 != nil {
-				aria2OK = true
-			}
+			aria2OK := b.aria2 != nil
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
 				"version": Version,
@@ -180,7 +254,9 @@ func (b *Backend) buildRouter() {
 					"aria2":  aria2OK,
 					"native": true,
 				},
-				"output_dir": b.cfg.OutputDir,
+				"output_dir": b.OutputDir(),
+				"settings":   b.getSettings(),
+				"active":     b.manager.ActiveCount(),
 			})
 		})
 
@@ -217,13 +293,65 @@ func (b *Backend) buildRouter() {
 			c.JSON(http.StatusOK, info)
 		})
 
-		// Cancel.
+		// Cancel an active download, or dismiss a finished one.
 		api.DELETE("/downloads/:id", func(c *gin.Context) {
-			if err := b.manager.CancelDownload(c.Param("id")); err != nil {
+			id := c.Param("id")
+			info, ok := b.manager.GetDownload(id)
+			if !ok {
+				c.JSON(http.StatusNotFound, gin.H{"error": "download not found"})
+				return
+			}
+			if info.IsActive() {
+				if err := b.manager.CancelDownload(id); err != nil {
+					c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"status": "cancelled"})
+				return
+			}
+			if err := b.manager.Dismiss(id); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "dismissed"})
+		})
+
+		// Retry a failed / cancelled download with its original options.
+		api.POST("/downloads/:id/retry", func(c *gin.Context) {
+			info, err := b.manager.Retry(c.Param("id"))
+			if err != nil {
 				c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{"status": "cancelled"})
+			c.JSON(http.StatusAccepted, info)
+		})
+
+		// Open the finished file in its default player.
+		api.POST("/downloads/:id/open", func(c *gin.Context) {
+			info, ok := b.manager.GetDownload(c.Param("id"))
+			if !ok || info.FilePath == "" {
+				c.JSON(http.StatusNotFound, gin.H{"error": "file not ready"})
+				return
+			}
+			if err := openFile(info.FilePath); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "opened"})
+		})
+
+		// Reveal the finished file in Explorer.
+		api.POST("/downloads/:id/reveal", func(c *gin.Context) {
+			info, ok := b.manager.GetDownload(c.Param("id"))
+			if !ok || info.FilePath == "" {
+				c.JSON(http.StatusNotFound, gin.H{"error": "file not ready"})
+				return
+			}
+			if err := revealFile(info.FilePath); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "revealed"})
 		})
 
 		// Aggregate progress snapshot (for polling clients).
@@ -281,19 +409,81 @@ func (b *Backend) buildRouter() {
 			c.JSON(http.StatusOK, b.history.List())
 		})
 
+		api.DELETE("/history/:id", func(c *gin.Context) {
+			if !b.history.Remove(c.Param("id")) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "entry not found"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "removed"})
+		})
+
 		// RESET CLEAR button.
 		api.DELETE("/history", func(c *gin.Context) {
 			b.history.Clear()
 			c.JSON(http.StatusOK, gin.H{"status": "cleared"})
 		})
+
+		// Settings.
+		api.GET("/settings", func(c *gin.Context) {
+			c.JSON(http.StatusOK, b.getSettings())
+		})
+
+		api.PUT("/settings", func(c *gin.Context) {
+			var incoming Settings
+			if err := c.ShouldBindJSON(&incoming); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			saved, err := b.applySettings(incoming)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, saved)
+		})
 	}
 
-	// Serve the frontend (single-binary desktop mode).
+	// Serve the frontend (single-binary desktop mode / standalone server).
+	// Explicit file routes: a catch-all "/" wildcard conflicts with /api in
+	// gin's router, and StaticFile("/") would answer every path with HTML.
 	r.Static("/assets", "./frontend/assets")
-	r.StaticFile("/", "./frontend/index.html")
+	r.StaticFile("/app.js", "./frontend/app.js")
+	r.StaticFile("/styles.css", "./frontend/styles.css")
+	r.GET("/", func(c *gin.Context) {
+		c.File("./frontend/index.html")
+	})
 	r.NoRoute(func(c *gin.Context) {
 		c.File("./frontend/index.html")
 	})
 
 	b.router = r
+}
+
+// openFile launches a finished download in its default application.
+func openFile(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("file missing: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("open file unsupported on this platform")
+	}
+	cmd := exec.Command("cmd", "/c", "start", "", path)
+	hideConsole(cmd)
+	return cmd.Start()
+}
+
+// revealFile opens Explorer with the file selected.
+func revealFile(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("file missing: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("reveal unsupported on this platform")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	cmd := exec.Command("explorer", "/select,\""+strings.TrimSpace(abs)+"\"")
+	return cmd.Start()
 }

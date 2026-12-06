@@ -2,7 +2,6 @@ package fastdl
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -21,7 +20,10 @@ type EstimateRequest struct {
 // EstimateResponse holds one size (bytes) per UI selection key so the
 // frontend can flip between variants instantly without re-querying.
 type EstimateResponse struct {
+	ID       string                      `json:"id"`
 	Title    string                      `json:"title"`
+	Thumb    string                      `json:"thumb,omitempty"`
+	Uploader string                      `json:"uploader,omitempty"`
 	Duration float64                     `json:"duration_s"`
 	Video    map[string]map[string]int64 `json:"video"` // container -> quality -> bytes
 	Audio    map[string]int64            `json:"audio"` // mp3/m4a/opus/aac -> bytes
@@ -37,8 +39,8 @@ var audioBitrate = map[string]float64{
 	AudioOPUS: 160,
 }
 
-// estimate state: serializes resolver runs (yt-dlp metadata is 1-3s) and
-// keeps the last successful result per URL for instant re-answers.
+// estimator caches the last resolved URL so flipping format chips or
+// pressing GO again does not re-run yt-dlp.
 type estimator struct {
 	mu       sync.Mutex
 	lastKey  string
@@ -58,14 +60,14 @@ func (b *Backend) handleEstimate(c *gin.Context) {
 		return
 	}
 
-	// serialize: one yt-dlp resolve at a time
 	b.est.mu.Lock()
-	defer b.est.mu.Unlock()
-
 	if b.est.lastKey == url && time.Since(b.est.lastAt) < 5*time.Minute && b.est.lastResp != nil {
-		c.JSON(http.StatusOK, b.est.lastResp)
+		cached := b.est.lastResp
+		b.est.mu.Unlock()
+		c.JSON(http.StatusOK, cached)
 		return
 	}
+	b.est.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
 	defer cancel()
@@ -75,28 +77,25 @@ func (b *Backend) handleEstimate(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	b.est.mu.Lock()
 	b.est.lastKey, b.est.lastResp, b.est.lastAt = url, resp, time.Now()
+	b.est.mu.Unlock()
 	c.JSON(http.StatusOK, resp)
 }
 
 func buildEstimate(ctx context.Context, url string) (*EstimateResponse, error) {
-	ny := ytdlp.New().NoPlaylist().SkipDownload()
-	infos, _, err := ny.ExtractInfo(ctx, url)
+	info, err := getMetadata(ctx, url)
 	if err != nil {
 		return nil, err
 	}
-	if len(infos) == 0 || infos[0] == nil {
-		return nil, fmt.Errorf("no metadata returned for url")
-	}
-	info := infos[0]
 
-	dur := 0.0
-	if info.Duration != nil {
-		dur = *info.Duration
-	}
+	dur := floatOf(info.Duration)
 
 	out := &EstimateResponse{
+		ID:       info.ID,
 		Title:    strOf(info.Title),
+		Thumb:    info.ThumbnailURL(),
+		Uploader: firstNonEmpty(strOf(info.Uploader), strOf(info.Channel)),
 		Duration: dur,
 		Video:    map[string]map[string]int64{},
 		Audio:    map[string]int64{},
@@ -136,10 +135,7 @@ func buildEstimate(ctx context.Context, url string) (*EstimateResponse, error) {
 			if f == nil || f.URL == "" {
 				continue
 			}
-			h := 0.0
-			if f.Height != nil {
-				h = *f.Height
-			}
+			h := floatOf(f.Height)
 			if capH > 0 && h > capH {
 				continue
 			}

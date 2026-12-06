@@ -10,14 +10,14 @@ aria2's 16-connection engine · yt-dlp resolution · a native Go desktop app tha
 
 <a href="https://github.com/DERYK-RYLOY/yt-blaze/releases/latest"><img src="assets/brand/download-button.png" width="540" alt="Download YT Blaze for Windows" /></a>
 
-<a href="https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v1.4.0/YT.Blaze.exe"><img src="assets/brand/portable-button.png" width="430" alt="YT Blaze portable exe" /></a>
+<a href="https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.0.0/YT.Blaze.exe"><img src="assets/brand/portable-button.png" width="430" alt="YT Blaze portable exe" /></a>
 
-<sub><b>v1.4.0 — first public release</b> &nbsp;·&nbsp; Windows 10/11 x64 &nbsp;·&nbsp; installer + portable</sub>
+<sub><b>v2.0.0 — advanced release</b> &nbsp;·&nbsp; Windows 10/11 x64 &nbsp;·&nbsp; installer + portable</sub>
 
 <br/>
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-ff6414?style=flat-square&logo=windows11&logoColor=white)
-![Version](https://img.shields.io/badge/version-1.4.0-22a7d8?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.0.0-22a7d8?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-ffc94d?style=flat-square)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2-e8332a?style=flat-square)
@@ -46,16 +46,17 @@ Most downloaders open a single connection and hope for the best. Blaze splits ev
 
 <br/>
 
-## ▸ Latest release — v1.4.0
+## ▸ Latest release — v2.0.0
 
-**The first public release is live.** The 16× parallel engine, in an installer.
+**The advanced release.** Parallel queue, retries, saved settings, richer history and a ground-up UI.
 
-[**Download the installer**](https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v1.4.0/ytblaze-desktop-amd64-installer.exe) &nbsp;·&nbsp; [Portable .exe](https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v1.4.0/YT.Blaze.exe) &nbsp;·&nbsp; [Release notes](https://github.com/DERYK-RYLOY/yt-blaze/releases/tag/v1.4.0)
+[**Download the installer**](https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.0.0/ytblaze-desktop-amd64-installer.exe) &nbsp;·&nbsp; [Portable .exe](https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.0.0/YT.Blaze.exe) &nbsp;·&nbsp; [Release notes](https://github.com/DERYK-RYLOY/yt-blaze/releases/tag/v2.0.0)
 
-- 16-connection aria2 engine with resume
-- Live engine-accurate progress and size estimates
-- AUDIO ONLY — MP3 320 / M4A / OPUS / AAC
-- Themed installer, flame icon, zero console windows
+- Parallel download queue with per-item cancel, retry, open and reveal
+- Persisted settings: folder, 16-connection speed, simultaneous downloads, accent theme
+- Rich history with thumbnails, sizes and one-click reuse
+- Background metadata cache: instant estimates and no double resolution
+- Rebuilt UI: preview stage, live per-card speed/ETA, settings modal, toasts, clipboard watch
 
 ---
 
@@ -132,23 +133,26 @@ Wails + WebView2, dark native title bar, no console boxes, no Electron bloat, no
 <tr>
 <td width="50%" valign="top">
 
-**🧾 History, one click**
-Recent links are stored locally; click to re-run a download.
+**🧾 History that earns its keep**
+Finished downloads keep thumbnail, size, format and date — click once to run the link again.
 
 **🛡 Safe by design**
 The API binds to <code>127.0.0.1</code> only, on a random free port, with a per-launch aria2 secret.
 
 **📂 Files where you expect**
-Everything lands in <code>Downloads\YT Blaze</code>.
+Everything lands in <code>Downloads\YT Blaze</code> — or pick any folder in settings.
 
 </td>
 <td width="50%" valign="top">
 
-**🔁 Always current**
-yt-dlp and FFmpeg keep themselves updated, so YouTube changes don't break your downloads.
+**⚙️ Settings that stick**
+Folder, connections, simultaneous downloads, clipboard watch, finish chime and four accent themes, saved to <code>%APPDATA%\YTBlaze</code>.
+
+**🔁 Queue control**
+Run up to six downloads at once; cancel, retry, open or reveal each item without leaving the app.
 
 **🎨 Designed, not themed**
-A dark gradient stage, glass panels, pixel display type and a scan-of-light animation that sweeps the logo only while a download is running.
+A graphite shell with a molten accent, preview stage, live queue cards and four switchable accent palettes.
 
 **📜 MIT licensed**
 Source included. Fork it, learn from it, ship your own.
@@ -166,7 +170,7 @@ Source included. Fork it, learn from it, ship your own.
 1. Grab **`ytblaze-desktop-amd64-installer.exe`** from [**Releases**](https://github.com/DERYK-RYLOY/yt-blaze/releases/latest).
 2. Run it. Windows SmartScreen may warn because the build is unsigned — choose **More info → Run anyway**.
 3. Launch **YT Blaze** from the Start Menu or desktop shortcut.
-4. Paste a YouTube link, pick a format and quality, hit **GO**.
+4. Paste a YouTube link, pick a format and quality, hit **DOWNLOAD**.
 
 ### The source way
 

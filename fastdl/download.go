@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,13 +21,14 @@ import (
 // DownloadRequest is the API request for starting a download.
 // Container/Quality/Audio map 1:1 to the UI buttons.
 type DownloadRequest struct {
-	URL       string   `json:"url"`
-	Output    string   `json:"output,omitempty"`
-	Container string   `json:"container,omitempty"` // mp4 | webm | mkv | raw
-	Quality   string   `json:"quality,omitempty"`   // 4k | 1080p | 720p | 480p | 360p
-	AudioOnly bool     `json:"audio_only,omitempty"`
-	Audio     string   `json:"audio,omitempty"` // mp3 | m4a | opus | aac (audio-only mode)
-	Subtitles []string `json:"subtitles,omitempty"`
+	URL         string   `json:"url"`
+	Output      string   `json:"output,omitempty"`
+	Container   string   `json:"container,omitempty"` // mp4 | webm | mkv | raw
+	Quality     string   `json:"quality,omitempty"`   // 4k | 1080p | 720p | 480p | 360p
+	AudioOnly   bool     `json:"audio_only,omitempty"`
+	Audio       string   `json:"audio,omitempty"` // mp3 | m4a | opus | aac (audio-only mode)
+	Subtitles   []string `json:"subtitles,omitempty"`
+	Connections int      `json:"connections,omitempty"` // optional per-download override
 }
 
 // DownloadInfo is the live state of one download, sent to the UI.
@@ -35,7 +37,9 @@ type DownloadInfo struct {
 	URL        string    `json:"url"`
 	Title      string    `json:"title"`
 	Thumb      string    `json:"thumb,omitempty"`
-	Status     string    `json:"status"`   // pending | resolving | downloading | merging | finished | failed | cancelled
+	Uploader   string    `json:"uploader,omitempty"`
+	DurationS  float64   `json:"duration_s,omitempty"`
+	Status     string    `json:"status"`   // pending | resolving | queued | downloading | merging | finished | failed | cancelled
 	Progress   float64   `json:"progress"` // 0-100 across all parts
 	Speed      string    `json:"speed"`    // human string, e.g. "14.2 MB/s"
 	SpeedBps   int64     `json:"speed_bps"`
@@ -45,31 +49,66 @@ type DownloadInfo struct {
 	FilePath   string    `json:"file_path,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	Engine     string    `json:"engine"` // "aria2" | "native"
+	Container  string    `json:"container,omitempty"`
+	Quality    string    `json:"quality,omitempty"`
+	AudioOnly  bool      `json:"audio_only,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
+	FinishedAt time.Time `json:"finished_at,omitempty"`
 }
+
+// IsActive reports whether the download still occupies a queue slot.
+func (d *DownloadInfo) IsActive() bool {
+	switch d.Status {
+	case "pending", "resolving", "queued", "downloading", "merging":
+		return true
+	}
+	return false
+}
+
+const keepDownloads = 60
 
 // DownloadManager tracks all downloads and drives the engines.
 type DownloadManager struct {
 	mu        sync.RWMutex
 	downloads map[string]*DownloadInfo
+	requests  map[string]*DownloadRequest
 	cancelFns map[string]context.CancelFunc
 	config    *Config
 	aria2     *aria2Daemon
 	history   *History
+	settings  func() Settings
+	sem       chan struct{}
 
-	// onUpdate is called (with lock held released) on every state change.
+	// onUpdate is called (with the lock released) on every state change.
 	onUpdate func(*DownloadInfo)
 }
 
-func NewDownloadManager(cfg *Config, aria2 *aria2Daemon, history *History) *DownloadManager {
+func NewDownloadManager(cfg *Config, aria2 *aria2Daemon, history *History, settingsFn func() Settings) *DownloadManager {
+	if settingsFn == nil {
+		settingsFn = func() Settings { return DefaultSettings() }
+	}
+	s := settingsFn()
 	return &DownloadManager{
 		downloads: make(map[string]*DownloadInfo),
+		requests:  make(map[string]*DownloadRequest),
 		cancelFns: make(map[string]context.CancelFunc),
 		config:    cfg,
 		aria2:     aria2,
 		history:   history,
+		settings:  settingsFn,
+		sem:       make(chan struct{}, s.MaxParallel),
 	}
+}
+
+// ApplySettings rebuilds the queue gate after the parallel limit changes.
+// Running downloads keep the semaphore they started with and release into
+// it as they finish; new downloads use the new gate.
+func (dm *DownloadManager) ApplySettings() {
+	s := dm.settings()
+	dm.mu.Lock()
+	dm.sem = make(chan struct{}, s.MaxParallel)
+	dm.mu.Unlock()
 }
 
 func generateID() string {
@@ -78,11 +117,14 @@ func generateID() string {
 
 // StartDownload resolves and starts downloading. It returns immediately.
 func (dm *DownloadManager) StartDownload(req *DownloadRequest) (*DownloadInfo, error) {
-	if req.URL == "" {
+	if strings.TrimSpace(req.URL) == "" {
 		return nil, fmt.Errorf("url is required")
 	}
 
 	out := req.Output
+	if out == "" {
+		out = dm.settings().OutputDir
+	}
 	if out == "" {
 		out = dm.config.OutputDir
 	}
@@ -90,27 +132,51 @@ func (dm *DownloadManager) StartDownload(req *DownloadRequest) (*DownloadInfo, e
 		return nil, fmt.Errorf("cannot create output dir: %w", err)
 	}
 
+	container := req.Container
+	if container == "" {
+		container = ContainerMP4
+	}
+
 	id := generateID()
 	info := &DownloadInfo{
 		ID:        id,
 		URL:       req.URL,
 		Status:    "pending",
+		Container: container,
+		Quality:   req.Quality,
+		AudioOnly: req.AudioOnly,
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}
+
+	reqCopy := *req
+	reqCopy.Output = out
+	reqCopy.Container = container
 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	dm.mu.Lock()
 	dm.downloads[id] = info
+	dm.requests[id] = &reqCopy
 	dm.cancelFns[id] = cancel
 	dm.mu.Unlock()
 
-	req.Output = out
-	go dm.run(ctx, id, req)
+	go dm.run(ctx, id, &reqCopy)
 
 	snapshot := *info
 	return &snapshot, nil
+}
+
+// Retry restarts a finished or failed download with its original settings.
+func (dm *DownloadManager) Retry(id string) (*DownloadInfo, error) {
+	dm.mu.RLock()
+	req, ok := dm.requests[id]
+	dm.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("download not found: %s", id)
+	}
+	clone := *req
+	return dm.StartDownload(&clone)
 }
 
 // update applies fn under lock and notifies listeners.
@@ -131,42 +197,83 @@ func (dm *DownloadManager) update(id string, fn func(*DownloadInfo)) {
 	}
 }
 
-// run is the full pipeline: resolve → download (aria2 or native) → merge → done.
+// run is the full pipeline: resolve → queue → download (aria2 or native) →
+// merge → done.
 func (dm *DownloadManager) run(ctx context.Context, id string, req *DownloadRequest) {
 	finish := func(status, errMsg string) {
+		var finalPath string
+		var size int64
 		dm.update(id, func(i *DownloadInfo) {
 			i.Status = status
+			i.FinishedAt = time.Now()
 			if errMsg != "" {
 				i.Error = errMsg
 			}
-			if status == "finished" {
+			switch status {
+			case "finished":
 				i.Progress = 100
 				i.Speed = ""
 				i.SpeedBps = 0
 				i.ETA = "done"
+				finalPath = i.FilePath
+			case "cancelled":
+				i.Speed = ""
+				i.SpeedBps = 0
+				if i.Error == "" {
+					i.Error = "cancelled"
+				}
 			}
 		})
-		if dm.history != nil && status == "finished" {
-			dm.history.Add(req.URL)
+
+		if status == "finished" && dm.history != nil {
+			entry := HistoryEntry{
+				ID:        id,
+				URL:       req.URL,
+				Container: req.Container,
+				AudioOnly: req.AudioOnly,
+				Path:      finalPath,
+				At:        time.Now(),
+			}
+			dm.mu.RLock()
+			if info, ok := dm.downloads[id]; ok {
+				entry.Title = info.Title
+				entry.Thumb = info.Thumb
+			}
+			dm.mu.RUnlock()
+			if finalPath != "" {
+				if fi, err := os.Stat(finalPath); err == nil {
+					size = fi.Size()
+				}
+			}
+			entry.SizeBytes = size
+			dm.history.Add(entry)
 		}
+
 		dm.mu.Lock()
 		if cancel, ok := dm.cancelFns[id]; ok {
 			cancel()
 			delete(dm.cancelFns, id)
 		}
 		dm.mu.Unlock()
+		dm.prune()
 	}
 
-	// 1. Resolve
+	// 1. Resolve (metadata is cached after the estimate pass).
 	dm.update(id, func(i *DownloadInfo) { i.Status = "resolving" })
 	media, err := Resolve(ctx, req)
 	if err != nil {
-		finish("failed", err.Error())
+		if ctx.Err() != nil {
+			finish("cancelled", "")
+		} else {
+			finish("failed", err.Error())
+		}
 		return
 	}
 	dm.update(id, func(i *DownloadInfo) {
 		i.Title = media.Title
 		i.Thumb = media.Thumb
+		i.Uploader = media.Uploader
+		i.DurationS = media.Duration
 	})
 
 	container := req.Container
@@ -174,7 +281,26 @@ func (dm *DownloadManager) run(ctx context.Context, id string, req *DownloadRequ
 		container = ContainerMP4
 	}
 
-	// 2. Download
+	// 2. Wait for a free slot in the parallel-download queue.
+	dm.mu.RLock()
+	sem := dm.sem
+	dm.mu.RUnlock()
+	if sem != nil {
+		dm.update(id, func(i *DownloadInfo) { i.Status = "queued" })
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			finish("cancelled", "")
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		finish("cancelled", "")
+		return
+	}
+
+	// 3. Download.
 	var videoPath, audioPath string
 
 	if dm.aria2 != nil && !media.NeedsNative {
@@ -198,7 +324,7 @@ func (dm *DownloadManager) run(ctx context.Context, id string, req *DownloadRequ
 		return
 	}
 
-	// 3. Merge / convert
+	// 4. Merge / convert.
 	dm.update(id, func(i *DownloadInfo) { i.Status = "merging" })
 	finalPath, err := dm.merge(ctx, req, container, media, videoPath, audioPath)
 	if err != nil {
@@ -210,6 +336,35 @@ func (dm *DownloadManager) run(ctx context.Context, id string, req *DownloadRequ
 	finish("finished", "")
 }
 
+// prune keeps the in-memory download list bounded by dropping the oldest
+// terminal entries once the cap is exceeded.
+func (dm *DownloadManager) prune() {
+	dm.mu.Lock()
+	defer dm.mu.Unlock()
+	if len(dm.downloads) <= keepDownloads {
+		return
+	}
+	type victim struct {
+		id string
+		at time.Time
+	}
+	var victims []victim
+	for id, d := range dm.downloads {
+		if !d.IsActive() {
+			victims = append(victims, victim{id: id, at: d.UpdatedAt})
+		}
+	}
+	sort.Slice(victims, func(i, j int) bool { return victims[i].at.Before(victims[j].at) })
+	for _, v := range victims {
+		if len(dm.downloads) <= keepDownloads {
+			break
+		}
+		delete(dm.downloads, v.id)
+		delete(dm.requests, v.id)
+		delete(dm.cancelFns, v.id)
+	}
+}
+
 // downloadAria2 fetches streams through the aria2 RPC daemon with live progress.
 func (dm *DownloadManager) downloadAria2(ctx context.Context, id string, req *DownloadRequest, media *resolvedMedia) (string, string, error) {
 	out := req.Output
@@ -218,6 +373,15 @@ func (dm *DownloadManager) downloadAria2(ctx context.Context, id string, req *Do
 
 	track := newPartTracker(dm, id)
 	stem := filenameStem(media)
+
+	connections := clampConnections(dm.settings().Connections)
+	if req.Connections > 0 {
+		connections = clampConnections(req.Connections)
+	}
+	connOpts := map[string]string{
+		"max-connection-per-server": strconv.Itoa(connections),
+		"split":                     strconv.Itoa(connections),
+	}
 
 	// total expected bytes for progress math (approximate when unknown)
 	var vTotal, aTotal int64
@@ -237,6 +401,9 @@ func (dm *DownloadManager) downloadAria2(ctx context.Context, id string, req *Do
 				"dir":    out,
 				"out":    stem + "-video." + media.Video.Ext,
 				"header": joinHeaders(media.Video.Headers),
+			}
+			for k, v := range connOpts {
+				opts[k] = v
 			}
 			gid, err := dm.aria2.client.AddURI(ctx, media.Video.URL, opts)
 			if err != nil {
@@ -260,6 +427,9 @@ func (dm *DownloadManager) downloadAria2(ctx context.Context, id string, req *Do
 				"dir":    out,
 				"out":    stem + "-audio." + media.Audio.Ext,
 				"header": joinHeaders(media.Audio.Headers),
+			}
+			for k, v := range connOpts {
+				opts[k] = v
 			}
 			gid, err := dm.aria2.client.AddURI(ctx, media.Audio.URL, opts)
 			if err != nil {
@@ -414,10 +584,11 @@ func (p *partTracker) setPart(idx int, st *Status) {
 // downloadNative is the fallback: let yt-dlp download with aria2c as its
 // external downloader (or its own engine), parsing --newline progress.
 func (dm *DownloadManager) downloadNative(ctx context.Context, id string, req *DownloadRequest, media *resolvedMedia) (string, string, error) {
-	dl := ytdlp.New().Newline().Continue()
+	dl := withJS(ytdlp.New().Newline().Continue())
 
 	stem := filenameStem(media)
-	template := filepath.Join(req.Output, stem+" [%(id)s].%(ext)s")
+	// stem already carries " [video-id]" — no second id suffix.
+	template := filepath.Join(req.Output, stem+".%(ext)s")
 	dl.Output(template)
 
 	container := req.Container
@@ -443,9 +614,14 @@ func (dm *DownloadManager) downloadNative(ctx context.Context, id string, req *D
 		}
 	}
 
+	connections := clampConnections(dm.settings().Connections)
+	if req.Connections > 0 {
+		connections = clampConnections(req.Connections)
+	}
+
 	if dm.config.Aria2cPath != "" {
 		dl.Downloader("aria2c")
-		dl.DownloaderArgs("--max-connection-per-server=16 --split=16 --min-split-size=1M --enable-http-pipelining --retry-wait=3 --max-tries=10")
+		dl.DownloaderArgs(fmt.Sprintf("--max-connection-per-server=%d --split=%d --min-split-size=1M --enable-http-pipelining --retry-wait=3 --max-tries=10", connections, connections))
 	}
 	if dm.config.FfmpegPath != "" {
 		dl.FFmpegLocation(filepath.Dir(dm.config.FfmpegPath))
@@ -463,22 +639,44 @@ func (dm *DownloadManager) downloadNative(ctx context.Context, id string, req *D
 		return "", "", err
 	}
 
-	progRe := regexp.MustCompile(`\[download\]\s+([\d.]+)%.*?at\s+([\d.]+)\s*(\w+/s)`)
+	// yt-dlp --newline progress looks like:
+	//   [download]  12.3% of  120.05MiB at    3.20MiB/s ETA 00:34
+	//   [download] 100% of  120.05MiB in 00:39 at 3.05MiB/s
+	progRe := regexp.MustCompile(`\[download\]\s+([\d.]+)%\s+of\s+~?\s*([\d.]+)\s*(\w+)(?:\s+at\s+([\d.]+)\s*(\w+/s))?`)
+	destRe := regexp.MustCompile(`^\[download\]\s+Destination:\s*(.+)$`)
 
+	var destName string
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if m := progRe.FindStringSubmatch(line); m != nil {
-			pct, _ := strconv.ParseFloat(m[1], 64)
-			speed := parseSpeed(m[2], m[3])
-			dm.update(id, func(i *DownloadInfo) {
-				i.Status = "downloading"
-				i.Progress = pct
-				i.SpeedBps = speed
-				i.Speed = fmt.Sprintf("%s %s", m[2], m[3])
-			})
+		if m := destRe.FindStringSubmatch(line); m != nil {
+			destName = filepath.Base(strings.TrimSpace(m[1]))
+			continue
 		}
+		m := progRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		pct, _ := strconv.ParseFloat(m[1], 64)
+		total := parseBytes(m[2], m[3])
+		var speed int64
+		speedText := ""
+		if m[4] != "" {
+			speed = parseSpeed(m[4], m[5])
+			speedText = m[4] + " " + m[5]
+		}
+		dm.update(id, func(i *DownloadInfo) {
+			i.Status = "downloading"
+			i.Progress = pct
+			i.TotalBytes = total
+			i.DoneBytes = int64(float64(total) * pct / 100)
+			i.SpeedBps = speed
+			i.Speed = speedText
+			if destName != "" {
+				i.ETA = humanETA(total-i.DoneBytes, speed)
+			}
+		})
 	}
 
 	waitErr := cmd.Wait()
@@ -521,10 +719,9 @@ func findOutputs(dir, stem string, media *resolvedMedia) (string, string) {
 	if err != nil {
 		return "", ""
 	}
-	wantSuffix := " [" + media.ID + "]"
 	for _, e := range entries {
 		name := e.Name()
-		if !strings.HasPrefix(name, stem) && !strings.Contains(name, wantSuffix) {
+		if !strings.HasPrefix(name, stem) {
 			continue
 		}
 		lower := strings.ToLower(name)
@@ -547,10 +744,11 @@ func (dm *DownloadManager) merge(ctx context.Context, req *DownloadRequest, cont
 	out := req.Output
 	stem := filenameStem(media)
 
-	// Audio-only: yt-dlp native engine already converted; aria2 path needs conversion.
+	// Audio-only: yt-dlp native may already have produced the target format;
+	// only run ffmpeg when a real conversion is needed.
 	if req.AudioOnly {
 		if audioPath == "" {
-			audioPath = videoPath // progressive file
+			audioPath = videoPath // progressive file or already-extracted audio
 		}
 		if audioPath == "" {
 			return "", fmt.Errorf("no audio file to convert")
@@ -560,6 +758,19 @@ func (dm *DownloadManager) merge(ctx context.Context, req *DownloadRequest, cont
 			af = AudioMP3
 		}
 		dst := filepath.Join(out, stem+"."+af)
+		if strings.EqualFold(filepath.Ext(audioPath), "."+af) {
+			if !samePath(audioPath, dst) {
+				if err := os.Rename(audioPath, dst); err != nil {
+					// Rename can fail when the destination exists; re-encode
+					// only as a fallback so a finished file is never lost.
+					if cerr := dm.ffmpegConvertAudio(ctx, audioPath, dst, af); cerr != nil {
+						return "", cerr
+					}
+					cleanup(audioPath)
+				}
+			}
+			return dst, nil
+		}
 		if err := dm.ffmpegConvertAudio(ctx, audioPath, dst, af); err != nil {
 			return "", err
 		}
@@ -567,16 +778,38 @@ func (dm *DownloadManager) merge(ctx context.Context, req *DownloadRequest, cont
 		return dst, nil
 	}
 
-	// Single progressive file: nothing to merge.
-	if audioPath == "" || audioPath == videoPath {
+	// Single progressive file: nothing to merge. If the chosen container
+	// differs from the stream's real extension, remux it instead of
+	// mislabeling the file.
+	if audioPath == "" || samePath(audioPath, videoPath) {
+		srcExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(videoPath)), ".")
 		ext := container
-		if container == ContainerRaw {
-			ext = media.Video.Ext
+		if container == ContainerRaw || srcExt == "" {
+			ext = srcExt
+		}
+		if ext == "" {
+			ext = srcExt
 		}
 		dst := filepath.Join(out, stem+"."+ext)
-		if err := os.Rename(videoPath, dst); err != nil {
-			return "", err
+		if ext == srcExt {
+			if samePath(videoPath, dst) {
+				return dst, nil
+			}
+			if err := os.Rename(videoPath, dst); err != nil {
+				return "", err
+			}
+			return dst, nil
 		}
+		if err := dm.ffmpegRemux(ctx, videoPath, dst); err != nil {
+			// Codecs incompatible with the container: keep the original
+			// file rather than shipping a corrupt extension.
+			fallback := filepath.Join(out, stem+"."+srcExt)
+			if err := os.Rename(videoPath, fallback); err != nil {
+				return "", err
+			}
+			return fallback, nil
+		}
+		cleanup(videoPath)
 		return dst, nil
 	}
 
@@ -597,8 +830,7 @@ func (dm *DownloadManager) merge(ctx context.Context, req *DownloadRequest, cont
 func (dm *DownloadManager) ffmpegMerge(ctx context.Context, videoPath, audioPath, dst, ext string) error {
 	ff := dm.config.FfmpegPath
 	if ff == "" {
-		// No ffmpeg: fall back to yt-dlp merger via a tiny helper run.
-		return ytMerge(ctx, videoPath, audioPath, dst, ext)
+		return fmt.Errorf("ffmpeg is required to merge separate video+audio streams")
 	}
 	args := []string{"-y", "-i", videoPath, "-i", audioPath, "-c", "copy"}
 	if ext == "mp4" {
@@ -609,6 +841,25 @@ func (dm *DownloadManager) ffmpegMerge(ctx context.Context, videoPath, audioPath
 	hideConsole(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg: %v: %s", err, truncate(string(out), 400))
+	}
+	return nil
+}
+
+// ffmpegRemux changes the container without re-encoding.
+func (dm *DownloadManager) ffmpegRemux(ctx context.Context, src, dst string) error {
+	ff := dm.config.FfmpegPath
+	if ff == "" {
+		return fmt.Errorf("ffmpeg is required to change the container")
+	}
+	args := []string{"-y", "-i", src, "-c", "copy"}
+	if strings.EqualFold(filepath.Ext(dst), ".mp4") {
+		args = append(args, "-movflags", "+faststart")
+	}
+	args = append(args, dst)
+	cmd := exec.CommandContext(ctx, ff, args...)
+	hideConsole(cmd)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("ffmpeg remux: %v: %s", err, truncate(string(out), 400))
 	}
 	return nil
 }
@@ -636,18 +887,6 @@ func (dm *DownloadManager) ffmpegConvertAudio(ctx context.Context, src, dst, tar
 	return nil
 }
 
-// ytMerge uses a throwaway yt-dlp run's ffmpeg detection; simple yt-dlp merge
-// is not directly exposed, so we require ffmpeg for two-stream merges in the
-// aria2 engine path. This helper errors clearly if that is the case.
-func ytMerge(ctx context.Context, videoPath, audioPath, dst, ext string) error {
-	_ = ctx
-	_ = videoPath
-	_ = audioPath
-	_ = dst
-	_ = ext
-	return fmt.Errorf("ffmpeg is required to merge separate video+audio streams")
-}
-
 // GetDownload returns a snapshot of one download.
 func (dm *DownloadManager) GetDownload(id string) (*DownloadInfo, bool) {
 	dm.mu.RLock()
@@ -669,6 +908,7 @@ func (dm *DownloadManager) ListDownloads() []*DownloadInfo {
 		snap := *info
 		out = append(out, &snap)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
 }
 
@@ -685,23 +925,34 @@ func (dm *DownloadManager) ActiveSpeedBps() int64 {
 	return sum
 }
 
-// ActiveProgress returns the strongest active download progress (0-100) and
-// whether any download is running (drives the logo shimmer ray).
-func (dm *DownloadManager) ActiveProgress() (float64, bool) {
+// ActiveCount returns how many downloads occupy the queue right now.
+func (dm *DownloadManager) ActiveCount() int {
 	dm.mu.RLock()
 	defer dm.mu.RUnlock()
-	active := false
-	var max float64
+	n := 0
 	for _, info := range dm.downloads {
-		switch info.Status {
-		case "pending", "resolving", "downloading", "merging":
-			active = true
-			if info.Progress > max {
-				max = info.Progress
-			}
+		if info.IsActive() {
+			n++
 		}
 	}
-	return max, active
+	return n
+}
+
+// Dismiss removes a terminal download from the visible list.
+func (dm *DownloadManager) Dismiss(id string) error {
+	dm.mu.Lock()
+	defer dm.mu.Unlock()
+	info, ok := dm.downloads[id]
+	if !ok {
+		return fmt.Errorf("download not found: %s", id)
+	}
+	if info.IsActive() {
+		return fmt.Errorf("download still active")
+	}
+	delete(dm.downloads, id)
+	delete(dm.requests, id)
+	delete(dm.cancelFns, id)
+	return nil
 }
 
 // CancelDownload cancels a running download and kills its engine work.
@@ -712,7 +963,7 @@ func (dm *DownloadManager) CancelDownload(id string) error {
 		dm.mu.Unlock()
 		return fmt.Errorf("download not found: %s", id)
 	}
-	if info.Status == "finished" || info.Status == "failed" || info.Status == "cancelled" {
+	if !info.IsActive() {
 		dm.mu.Unlock()
 		return nil
 	}
@@ -725,9 +976,14 @@ func (dm *DownloadManager) CancelDownload(id string) error {
 
 	dm.update(id, func(i *DownloadInfo) {
 		i.Status = "cancelled"
+		i.FinishedAt = time.Now()
 		i.Speed = ""
 		i.SpeedBps = 0
+		if i.Error == "" {
+			i.Error = "cancelled"
+		}
 	})
+	dm.prune()
 	return nil
 }
 
@@ -747,7 +1003,7 @@ func filenameStem(media *resolvedMedia) string {
 		title = "video"
 	}
 	if len(title) > 120 {
-		title = title[:120]
+		title = strings.ToValidUTF8(title[:120], "")
 	}
 	return title + " [" + media.ID + "]"
 }
@@ -787,14 +1043,16 @@ func humanETA(remaining int64, bps int64) string {
 	return fmt.Sprintf("%d:%02d", m, s)
 }
 
+// unitPow maps yt-dlp's size units (case-insensitive) to byte counts.
 var unitPow = map[string]float64{
-	"B":   1,
-	"KB":  1024,
-	"MB":  1024 * 1024,
-	"GB":  1024 * 1024 * 1024,
-	"KiB": 1024,
-	"MiB": 1024 * 1024,
-	"GiB": 1024 * 1024 * 1024,
+	"b":   1,
+	"kb":  1024,
+	"mb":  1024 * 1024,
+	"gb":  1024 * 1024 * 1024,
+	"kib": 1024,
+	"mib": 1024 * 1024,
+	"gib": 1024 * 1024 * 1024,
+	"tib": 1024 * 1024 * 1024 * 1024,
 }
 
 // parseSpeed converts yt-dlp's "14.2" + "MiB/s" into bytes per second.
@@ -803,9 +1061,22 @@ func parseSpeed(val, unit string) int64 {
 	if err != nil {
 		return 0
 	}
-	u := strings.ToUpper(strings.TrimSpace(unit))
-	u = strings.TrimSuffix(u, "/S")
+	u := strings.ToLower(strings.TrimSpace(unit))
+	u = strings.TrimSuffix(u, "/s")
 	pow, ok := unitPow[u]
+	if !ok {
+		pow = 1
+	}
+	return int64(v * pow)
+}
+
+// parseBytes converts a size ("120.05", "MiB") to bytes.
+func parseBytes(val, unit string) int64 {
+	v, err := strconv.ParseFloat(val, 64)
+	if err != nil {
+		return 0
+	}
+	pow, ok := unitPow[strings.ToLower(strings.TrimSpace(unit))]
 	if !ok {
 		pow = 1
 	}
@@ -830,6 +1101,10 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+func samePath(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
 func cleanup(path string) {

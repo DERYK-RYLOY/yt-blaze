@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -154,6 +155,17 @@ func (c *aria2Client) Version(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return v.Version, nil
+}
+
+// pickFreePort grabs an ephemeral localhost port (best effort).
+func pickFreePort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	p := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	return p, nil
 }
 
 // aria2Daemon owns the spawned aria2c RPC process.

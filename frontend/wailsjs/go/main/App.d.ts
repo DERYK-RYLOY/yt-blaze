@@ -7,4 +7,6 @@ export function InitError():Promise<string>;
 
 export function OutputDir():Promise<string>;
 
+export function PickOutputDir(arg1:string):Promise<string>;
+
 export function ShowOutputDir():Promise<void>;

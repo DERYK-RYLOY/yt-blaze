@@ -7,112 +7,270 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-accent="blaze">
 
-  <div class="stage">
-    <span class="corner c-tl"></span>
-    <span class="corner c-tr"></span>
-    <span class="corner c-bl"></span>
-    <span class="corner c-br"></span>
-    <div class="glow" aria-hidden="true"></div>
+  <div class="app">
 
-    <!-- ======== top strip: hero + tools ======== -->
-    <div class="top-strip">
-      <div class="hero-slot"><h1 class="hero">YT BLAZE</h1></div>
-      <div class="tools">
-        <button class="tool-btn" id="btn-logs" title="Open downloads folder">
-          <svg width="13" height="13" viewBox="0 0 14 14"><rect x="1" y="2" width="12" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><line x1="4" y1="5" x2="10" y2="5" stroke="currentColor" stroke-width="1.3"/><line x1="4" y1="8" x2="10" y2="8" stroke="currentColor" stroke-width="1.3"/></svg>
+    <!-- ================= top bar ================= -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+            <path d="M12.7 1.2c.4 3.3-1.2 4.9-2.8 6.6-1.8 1.9-3.8 3.9-3.8 7.2A6.9 6.9 0 0 0 12.9 22a6.6 6.6 0 0 0 6.6-6.6c0-2.3-1-4.1-2.1-5.6-.7 1-1.4 1.6-2.2 2 .3-2.6-.5-5.6-2.5-10.6Z"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>YT BLAZE</h1>
+          <span class="brand-sub">DESKTOP DOWNLOADER</span>
+        </div>
+        <span class="version-chip" id="version-chip">v2.0.0</span>
+      </div>
+
+      <div class="topbar-right">
+        <div class="engines" id="engines" title="Download engines">
+          <span class="engine" data-engine="aria2"><i></i>ARIA2</span>
+          <span class="engine" data-engine="ytdlp"><i></i>YT-DLP</span>
+          <span class="engine" data-engine="ffmpeg"><i></i>FFMPEG</span>
+        </div>
+        <button class="icon-btn" id="btn-folder" title="Open downloads folder" aria-label="Open downloads folder">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.4h7A1.5 1.5 0 0 1 19 10v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 18V7.5Z"/></svg>
         </button>
-        <button class="tool-btn" id="btn-info" title="Info">
-          <svg width="13" height="13" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><line x1="7" y1="6" x2="7" y2="10.5" stroke="currentColor" stroke-width="1.5"/><circle cx="7" cy="3.6" r="0.9" fill="currentColor"/></svg>
+        <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></svg>
         </button>
       </div>
+    </header>
+
+    <div class="boot-banner" id="boot-banner" hidden>
+      <b>Engine failed to start</b>
+      <span id="boot-error"></span>
     </div>
 
-    <!-- ======== three-zone main ======== -->
-    <div class="main-zone">
+    <!-- ================= workspace ================= -->
+    <main class="workspace">
 
-      <!-- left zone -->
-      <div class="zone-left">
-        <section class="panel about-panel">
-          <div class="panel-title">ABOUT</div>
-          <p class="about-text">Built by <b>DERYK RYLOY</b> - The speed comes from aria2 downloading with 16 parallel connections at once, not go-ytdlp. Concrete fast.</p>
-        </section>
-        <div class="url-bar">
-          <svg width="14" height="14" viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M5.5 8L4 9.5a2.1 2.1 0 003 3L8.5 11M10.5 8L12 6.5a2.1 2.1 0 00-3-3L7.5 5" stroke="#7a8091" stroke-width="1.3" fill="none" stroke-linecap="round"/></svg>
-          <input type="text" id="url-input" placeholder="Paste URL here" spellcheck="false" autocomplete="off">
-        </div>
-      </div>
+      <!-- ========== composer ========== -->
+      <section class="composer">
 
-      <!-- center zone -->
-      <div class="zone-center">
-        <div class="chips" id="format-btns">
-          <button class="chip fmt active" data-format="mp4">MP4</button>
-          <button class="chip fmt" data-format="webm">WEBM</button>
-          <button class="chip fmt" data-format="mkv">MKV</button>
-          <button class="chip fmt wide mono" data-format="raw">raw formats</button>
-          <span class="chips-sep" aria-hidden="true"></span>
-          <button class="chip fmt audio-toggle" id="audio-only" title="Download audio only (MP3/M4A/OPUS/AAC)">AUDIO ONLY</button>
+        <div class="url-card" id="url-card">
+          <svg class="url-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 13.5a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1.5 1.5"/><path d="M14 10.5a4 4 0 0 0-5.66 0l-3 3a4 4 0 1 0 5.66 5.66l1.5-1.5"/></svg>
+          <input id="url-input" type="text" placeholder="Paste a video link — YouTube, Vimeo, SoundCloud, Twitch…" spellcheck="false" autocomplete="off" autofocus>
+          <div class="url-spinner" id="url-spinner" hidden></div>
+          <button class="paste-btn" id="btn-paste" title="Paste from clipboard">PASTE</button>
+          <button class="clear-btn" id="btn-clear" hidden title="Clear">&#10005;</button>
         </div>
 
-        <div class="logo-wrap" id="logo-wrap">
-          <div class="logo-box">
-            <img src="assets/logo.png" alt="YT Blaze" class="logo" draggable="false">
-            <div class="fx" aria-hidden="true"><span class="scan"></span></div>
-          </div>
-        </div>
-
-        <!-- real progress: only visible while downloading -->
-        <div class="progress" id="progress">
-          <div class="progress-caption" id="progress-caption"></div>
-          <div class="progress-track">
-            <div class="progress-fill" id="progress-fill"></div>
-          </div>
-        </div>
-
-        <button class="go-btn" id="go-btn"><span class="go-text" id="go-text">GO</span></button>
-        <div class="size-hint" id="size-hint"></div>
-        <div class="status-line" id="status-line"></div>
-      </div>
-
-      <!-- right zone -->
-      <div class="zone-right">
-        <aside class="panel history-panel">
-          <div class="panel-head">
-            <span class="panel-title">HISTORY</span>
-            <button class="reset-btn" id="btn-reset">RESET<br>CLEAR</button>
-          </div>
-          <ul class="history-list" id="history-list">
-            <li class="history-empty">No downloads yet</li>
-          </ul>
-        </aside>
-
-        <aside class="quality-cols">
-          <div class="qcol">
-            <div class="qcol-title">VIDEO QUALITY</div>
-            <div class="qbtns" id="video-quality">
-              <button class="chip q active" data-q="4k">4K</button>
-              <button class="chip q" data-q="1080p">1080p</button>
-              <button class="chip q" data-q="720p">720p</button>
-              <button class="chip q" data-q="480p">480p</button>
-              <button class="chip q" data-q="360p">360p</button>
+        <!-- stage: hero / loading / preview -->
+        <div class="stage-card" id="stage-card" data-state="idle">
+          <div class="stage-state stage-idle">
+            <img src="assets/logo.png" alt="" class="hero-logo" draggable="false">
+            <div class="hero-copy">
+              <p class="hero-kicker">16 CONNECTIONS · ONE FILE · ZERO WAITING</p>
+              <p class="hero-sub">Paste any link and Blaze resolves every stream before you press a button.</p>
             </div>
           </div>
-          <div class="qcol">
-            <div class="qcol-title">AUDIO QUALITY</div>
-            <div class="qbtns" id="audio-quality">
-              <button class="chip q tall active" data-a="mp3">MP3<br>320kbps</button>
-              <button class="chip q" data-a="m4a">M4A</button>
-              <button class="chip q" data-a="opus">OPUS</button>
-              <button class="chip q" data-a="aac">AAC</button>
+
+          <div class="stage-state stage-loading" aria-hidden="true">
+            <div class="skel skel-thumb"></div>
+            <div class="skel-copy">
+              <div class="skel skel-line w40"></div>
+              <div class="skel skel-line w90"></div>
+              <div class="skel skel-line w60"></div>
             </div>
           </div>
-        </aside>
-        <div class="footer">DERYK RYLOY&nbsp;&nbsp;&bull;&nbsp;&nbsp;THE CREATOR AND VISIONARY</div>
+
+          <div class="stage-state stage-preview">
+            <div class="preview-thumb">
+              <img id="preview-img" alt="" referrerpolicy="no-referrer" draggable="false">
+              <span class="preview-duration" id="preview-duration"></span>
+            </div>
+            <div class="preview-copy">
+              <span class="preview-eyebrow" id="preview-eyebrow">READY TO DOWNLOAD</span>
+              <h2 id="preview-title"></h2>
+              <p class="preview-sub" id="preview-sub"></p>
+              <div class="preview-chips" id="preview-chips"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- options -->
+        <div class="options-card">
+          <div class="options-head">
+            <div class="segmented" id="mode-switch" role="tablist">
+              <button class="active" data-mode="video" role="tab">VIDEO</button>
+              <button data-mode="audio" role="tab">AUDIO</button>
+            </div>
+            <span class="options-note" id="options-note">Estimated sizes update as you type</span>
+          </div>
+
+          <div class="option-block" id="video-options">
+            <div class="opt-row">
+              <span class="opt-label">CONTAINER</span>
+              <div class="chips" id="format-btns">
+                <button class="chip active" data-format="mp4">MP4</button>
+                <button class="chip" data-format="webm">WEBM</button>
+                <button class="chip" data-format="mkv">MKV</button>
+                <button class="chip chip-raw" data-format="raw">RAW STREAMS</button>
+              </div>
+            </div>
+            <div class="opt-row">
+              <span class="opt-label">QUALITY</span>
+              <div class="quality-grid" id="video-quality">
+                <button class="q-card" data-q="4k"><b>4K</b><small>2160p</small><em data-size>—</em></button>
+                <button class="q-card" data-q="1080p"><b>1080p</b><small>FULL HD</small><em data-size>—</em></button>
+                <button class="q-card" data-q="720p"><b>720p</b><small>HD</small><em data-size>—</em></button>
+                <button class="q-card" data-q="480p"><b>480p</b><small>SD</small><em data-size>—</em></button>
+                <button class="q-card" data-q="360p"><b>360p</b><small>LIGHT</small><em data-size>—</em></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="option-block" id="audio-options" hidden>
+            <div class="opt-row">
+              <span class="opt-label">FORMAT</span>
+              <div class="audio-grid" id="audio-quality">
+                <button class="a-card" data-a="mp3"><b>MP3</b><small>320 kbps</small><em data-size>—</em></button>
+                <button class="a-card" data-a="m4a"><b>M4A</b><small>256 kbps</small><em data-size>—</em></button>
+                <button class="a-card" data-a="opus"><b>OPUS</b><small>160 kbps</small><em data-size>—</em></button>
+                <button class="a-card" data-a="aac"><b>AAC</b><small>256 kbps</small><em data-size>—</em></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button class="go-btn" id="go-btn" disabled>
+            <span class="go-main" id="go-label">DOWNLOAD</span>
+            <span class="go-sub" id="go-sub">waiting for a link</span>
+          </button>
+          <div class="action-meta">
+            <span class="action-est" id="est-label">—</span>
+            <span class="action-note" id="action-note">16 connections per file</span>
+          </div>
+        </div>
+
+        <div class="status-line" id="status-line" role="status"></div>
+      </section>
+
+      <!-- ========== library ========== -->
+      <aside class="library">
+        <div class="lib-tabs">
+          <button class="lib-tab active" data-tab="queue">QUEUE <span class="tab-badge" id="queue-badge">0</span></button>
+          <button class="lib-tab" data-tab="history">HISTORY <span class="tab-badge ghost" id="history-badge">0</span></button>
+        </div>
+
+        <div class="lib-body">
+          <div class="lib-pane" id="pane-queue">
+            <div class="lib-empty" id="queue-empty">
+              <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7.5 10.5 4.5 4 4.5-4"/><path d="M4 17.5h16"/><path d="M4 21h16"/></svg>
+              <b>The queue is clear</b>
+              <span>Downloads show up here with live speed, ETA and controls.</span>
+            </div>
+            <div class="dl-list" id="dl-list"></div>
+          </div>
+
+          <div class="lib-pane" id="pane-history" hidden>
+            <div class="lib-empty" id="history-empty">
+              <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+              <b>No history yet</b>
+              <span>Finished downloads stay here so you can grab them again.</span>
+            </div>
+            <div class="hist-list" id="history-list"></div>
+            <button class="clear-history" id="btn-clear-history" hidden>CLEAR HISTORY</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- ================= status bar ================= -->
+    <footer class="statusbar">
+      <button class="folder-link" id="footer-folder" title="Open downloads folder">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.4h7A1.5 1.5 0 0 1 19 10v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 18V7.5Z"/></svg>
+        <span id="footer-path">Downloads\YT Blaze</span>
+      </button>
+      <div class="statusbar-right">
+        <span id="footer-live">IDLE</span>
+        <span class="sep">·</span>
+        <span id="footer-version">v2.0.0</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ================= settings modal ================= -->
+  <div class="modal-backdrop" id="settings-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <header class="modal-head">
+        <h2 id="settings-title">SETTINGS</h2>
+        <button class="icon-btn" id="settings-close" title="Close">&#10005;</button>
+      </header>
+
+      <div class="modal-body">
+        <div class="field">
+          <label>DOWNLOAD FOLDER</label>
+          <div class="folder-row">
+            <input id="settings-outdir" type="text" spellcheck="false">
+            <button class="btn-ghost" id="btn-browse">BROWSE</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>CONNECTIONS PER FILE</label>
+          <div class="segmented small" id="set-connections">
+            <button data-val="2">2</button>
+            <button data-val="4">4</button>
+            <button data-val="8">8</button>
+            <button data-val="16">16</button>
+          </div>
+          <p class="field-note">aria2 supports up to 16 connections per file; 16 is the max-speed default.</p>
+        </div>
+
+        <div class="field">
+          <label>SIMULTANEOUS DOWNLOADS</label>
+          <div class="segmented small" id="set-parallel">
+            <button data-val="1">1</button>
+            <button data-val="2">2</button>
+            <button data-val="3">3</button>
+            <button data-val="4">4</button>
+            <button data-val="5">5</button>
+            <button data-val="6">6</button>
+          </div>
+        </div>
+
+        <div class="field toggle-field">
+          <div>
+            <label>CLIPBOARD WATCH</label>
+            <p class="field-note">Auto-fill a link copied in another app when Blaze gets focus.</p>
+          </div>
+          <button class="toggle" id="set-clipboard" role="switch" aria-checked="true"></button>
+        </div>
+
+        <div class="field toggle-field">
+          <div>
+            <label>FINISH SOUND</label>
+            <p class="field-note">A soft chime when a download completes.</p>
+          </div>
+          <button class="toggle" id="set-sound" role="switch" aria-checked="true"></button>
+        </div>
+
+        <div class="field">
+          <label>ACCENT</label>
+          <div class="swatches" id="set-accent">
+            <button class="swatch" data-accent="blaze" title="Blaze"><i></i>BLAZE</button>
+            <button class="swatch" data-accent="ice" title="Ice"><i></i>ICE</button>
+            <button class="swatch" data-accent="violet" title="Violet"><i></i>VIOLET</button>
+            <button class="swatch" data-accent="emerald" title="Emerald"><i></i>EMERALD</button>
+          </div>
+        </div>
       </div>
 
+      <footer class="modal-foot">
+        <button class="btn-ghost" id="settings-cancel">Cancel</button>
+        <button class="btn-primary" id="settings-save">Save changes</button>
+      </footer>
     </div>
   </div>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <script src="app.js"></script>
 </body>

@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/lrstanley/go-ytdlp"
 )
@@ -46,6 +49,8 @@ type resolvedMedia struct {
 	Title    string
 	ID       string
 	Thumb    string
+	Uploader string
+	Duration float64
 	Video    *resolvedStream // nil in audio-only mode
 	Audio    *resolvedStream
 	Separate bool // true when video+audio must be merged
@@ -76,6 +81,151 @@ func strOf(p *string) string {
 	return *p
 }
 
+func floatOf(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// metadataCache keeps the last successful yt-dlp extraction per URL.
+// The estimate call and the download call both resolve the same URL; this
+// turns the second resolve into a map lookup instead of another 1-3s
+// yt-dlp run.
+type metadataCache struct {
+	mu  sync.Mutex
+	m   map[string]cacheEntry
+	ttl time.Duration
+}
+
+type cacheEntry struct {
+	info *ytdlp.ExtractedInfo
+	at   time.Time
+}
+
+var metaCache = &metadataCache{
+	m:   make(map[string]cacheEntry),
+	ttl: 10 * time.Minute,
+}
+
+// getMetadata returns metadata for url, using a short-lived cache.
+func getMetadata(ctx context.Context, url string) (*ytdlp.ExtractedInfo, error) {
+	key := strings.TrimSpace(url)
+
+	metaCache.mu.Lock()
+	if e, ok := metaCache.m[key]; ok && time.Since(e.at) < metaCache.ttl {
+		metaCache.mu.Unlock()
+		return e.info, nil
+	}
+	metaCache.mu.Unlock()
+
+	ny := withJS(ytdlp.New().NoPlaylist().SkipDownload())
+	infos, _, err := ny.ExtractInfo(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(infos) == 0 || infos[0] == nil {
+		return nil, fmt.Errorf("no metadata returned for url")
+	}
+	info := infos[0]
+
+	metaCache.mu.Lock()
+	// Bound the cache; entries are tiny compared to a download.
+	if len(metaCache.m) > 32 {
+		var oldestKey string
+		var oldest time.Time
+		for k, e := range metaCache.m {
+			if oldestKey == "" || e.at.Before(oldest) {
+				oldestKey, oldest = k, e.at
+			}
+		}
+		delete(metaCache.m, oldestKey)
+	}
+	metaCache.m[key] = cacheEntry{info: info, at: time.Now()}
+	metaCache.mu.Unlock()
+	return info, nil
+}
+
+// jsRuntime holds the interpreter name detected at boot ("node", "deno",
+// "bun", or ""). Read by every yt-dlp command so YouTube format extraction
+// gets its signature solver.
+var jsRuntime atomic.Value
+
+func setJSRuntime(name string) {
+	if name != "" {
+		jsRuntime.Store(name)
+	}
+}
+
+// withJS applies the detected JS runtime to a yt-dlp command when present.
+func withJS(cmd *ytdlp.Command) *ytdlp.Command {
+	if v, ok := jsRuntime.Load().(string); ok && v != "" {
+		cmd.JsRuntimes(v)
+	}
+	return cmd
+}
+
+// Resolve runs yt-dlp metadata extraction and picks the streams per request.
+func Resolve(ctx context.Context, req *DownloadRequest) (*resolvedMedia, error) {
+	info, err := getMetadata(ctx, req.URL)
+	if err != nil {
+		return nil, fmt.Errorf("yt-dlp resolve failed: %w", err)
+	}
+
+	out := &resolvedMedia{
+		Title:    strOf(info.Title),
+		ID:       info.ID,
+		Uploader: firstNonEmpty(strOf(info.Uploader), strOf(info.Channel)),
+		Duration: floatOf(info.Duration),
+	}
+	if thumb := info.ThumbnailURL(); thumb != "" {
+		out.Thumb = thumb
+	}
+
+	container := req.Container
+	if container == "" {
+		container = ContainerMP4
+	}
+
+	capH := QualityToHeight[strings.ToLower(req.Quality)]
+
+	if req.AudioOnly {
+		af := pickAudio(info.Formats, container)
+		if af == nil {
+			// Some sites only expose combined formats; fall back to the top one.
+			af = pickCombined(info.Formats)
+		}
+		if af == nil {
+			return nil, fmt.Errorf("no audio format available")
+		}
+		out.Audio = streamOf(af)
+		return out, nil
+	}
+
+	v := pickVideo(info.Formats, capH, container)
+	a := pickAudio(info.Formats, container)
+
+	if v != nil && a != nil {
+		out.Video = streamOf(v)
+		out.Audio = streamOf(a)
+		out.Separate = true
+		return out, nil
+	}
+
+	// No separate direct streams — try a combined progressive format.
+	combined := pickCombinedCapped(info.Formats, capH)
+	if combined != nil {
+		out.Video = streamOf(combined)
+		return out, nil
+	}
+
+	// Everything available is HLS/DASH (common for higher qualities on
+	// YouTube). aria2 cannot fetch manifests — hand off to the native
+	// yt-dlp engine which downloads segments and merges itself.
+	out.NeedsNative = true
+	return out, nil
+}
+
 // pickVideo selects the best video-only stream: height <= cap, codec preferred
 // for the container, highest resolution then bitrate.
 func pickVideo(formats []*ytdlp.ExtractedFormat, capHeight float64, container string) *ytdlp.ExtractedFormat {
@@ -91,10 +241,7 @@ func pickVideo(formats []*ytdlp.ExtractedFormat, capHeight float64, container st
 		if strOf(f.VCodec) == "none" || strOf(f.VCodec) == "" {
 			continue
 		}
-		h := 0.0
-		if f.Height != nil {
-			h = *f.Height
-		}
+		h := floatOf(f.Height)
 		if capHeight > 0 && h > capHeight {
 			continue
 		}
@@ -155,84 +302,6 @@ func pickAudio(formats []*ytdlp.ExtractedFormat, container string) *ytdlp.Extrac
 	return best
 }
 
-func fbr(f *ytdlp.ExtractedFormat) float64 {
-	if f.TBR != nil {
-		return *f.TBR
-	}
-	if f.VBR != nil {
-		return *f.VBR
-	}
-	if f.ABR != nil {
-		return *f.ABR
-	}
-	return 0
-}
-
-// Resolve runs yt-dlp metadata extraction and picks the streams per request.
-func Resolve(ctx context.Context, req *DownloadRequest) (*resolvedMedia, error) {
-	ny := ytdlp.New().NoPlaylist().SkipDownload()
-
-	infos, _, err := ny.ExtractInfo(ctx, req.URL)
-	if err != nil {
-		return nil, fmt.Errorf("yt-dlp resolve failed: %w", err)
-	}
-	if len(infos) == 0 || infos[0] == nil {
-		return nil, fmt.Errorf("no metadata returned for url")
-	}
-	info := infos[0]
-
-	out := &resolvedMedia{
-		Title: strOf(info.Title),
-		ID:    info.ID,
-	}
-	if len(info.Thumbnails) > 0 {
-		out.Thumb = info.Thumbnails[len(info.Thumbnails)-1].URL
-	}
-
-	container := req.Container
-	if container == "" {
-		container = ContainerMP4
-	}
-
-	capH := QualityToHeight[strings.ToLower(req.Quality)]
-
-	if req.AudioOnly {
-		af := pickAudio(info.Formats, container)
-		if af == nil {
-			// Some sites only expose combined formats; fall back to the top one.
-			af = pickCombined(info.Formats)
-		}
-		if af == nil {
-			return nil, fmt.Errorf("no audio format available")
-		}
-		out.Audio = streamOf(af)
-		return out, nil
-	}
-
-	v := pickVideo(info.Formats, capH, container)
-	a := pickAudio(info.Formats, container)
-
-	if v != nil && a != nil {
-		out.Video = streamOf(v)
-		out.Audio = streamOf(a)
-		out.Separate = true
-		return out, nil
-	}
-
-	// No separate direct streams — try a combined progressive format.
-	combined := pickCombinedCapped(info.Formats, capH)
-	if combined != nil {
-		out.Video = streamOf(combined)
-		return out, nil
-	}
-
-	// Everything available is HLS/DASH (common for higher qualities on
-	// YouTube). aria2 cannot fetch manifests — hand off to the native
-	// yt-dlp engine which downloads segments and merges itself.
-	out.NeedsNative = true
-	return out, nil
-}
-
 func pickCombined(formats []*ytdlp.ExtractedFormat) *ytdlp.ExtractedFormat {
 	return pickCombinedCapped(formats, 0)
 }
@@ -254,10 +323,7 @@ func pickCombinedCapped(formats []*ytdlp.ExtractedFormat, capHeight float64) *yt
 			!(ac != "none" && ac != "") {
 			continue
 		}
-		h := 0.0
-		if f.Height != nil {
-			h = *f.Height
-		}
+		h := floatOf(f.Height)
 		if capHeight > 0 && h > capHeight {
 			continue
 		}
@@ -267,6 +333,19 @@ func pickCombinedCapped(formats []*ytdlp.ExtractedFormat, capHeight float64) *yt
 		}
 	}
 	return best
+}
+
+func fbr(f *ytdlp.ExtractedFormat) float64 {
+	if f.TBR != nil {
+		return *f.TBR
+	}
+	if f.VBR != nil {
+		return *f.VBR
+	}
+	if f.ABR != nil {
+		return *f.ABR
+	}
+	return 0
 }
 
 func streamOf(f *ytdlp.ExtractedFormat) *resolvedStream {
@@ -280,4 +359,13 @@ func streamOf(f *ytdlp.ExtractedFormat) *resolvedStream {
 		s.Ext = "mp4"
 	}
 	return s
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

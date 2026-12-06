@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by /api/health and shown in the app title bar.
-const Version = "1.4.0"
+const Version = "2.0.0"
 
 // Config holds the application configuration.
 type Config struct {
@@ -24,6 +24,9 @@ type Config struct {
 	Aria2cPath  string // set during setup when found/downloaded
 	FfmpegPath  string // set during setup when found
 	YtdlpOK     bool   // true when go-ytdlp managed binary is installed
+	// JSRuntime is the yt-dlp JS interpreter discovered on PATH (node, bun,
+	// deno). Recent YouTube extraction needs one for full format coverage.
+	JSRuntime string
 }
 
 // DefaultConfig builds the config used by both the desktop app and the

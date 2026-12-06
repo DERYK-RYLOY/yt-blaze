@@ -14,6 +14,10 @@ export function OutputDir() {
   return window['go']['main']['App']['OutputDir']();
 }
 
+export function PickOutputDir(arg1) {
+  return window['go']['main']['App']['PickOutputDir'](arg1);
+}
+
 export function ShowOutputDir() {
   return window['go']['main']['App']['ShowOutputDir']();
 }
