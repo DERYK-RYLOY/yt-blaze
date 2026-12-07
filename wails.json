@@ -13,7 +13,7 @@
   "info": {
     "companyName": "YT Blaze",
     "productName": "YT Blaze",
-    "productVersion": "2.0.0",
+    "productVersion": "2.1.0",
     "copyright": "Copyright 2026 DERYK RYLOY",
     "comments": "Super-fast YouTube downloader powered by aria2 + yt-dlp"
   }

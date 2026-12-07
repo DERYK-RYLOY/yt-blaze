@@ -10,14 +10,14 @@ aria2's 16-connection engine · yt-dlp resolution · a native Go desktop app tha
 
 <a href="https://github.com/DERYK-RYLOY/yt-blaze/releases/latest"><img src="assets/brand/download-button.png" width="540" alt="Download YT Blaze for Windows" /></a>
 
-<a href="https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.0.0/YT.Blaze.exe"><img src="assets/brand/portable-button.png" width="430" alt="YT Blaze portable exe" /></a>
+<a href="https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.1.0/YT.Blaze.exe"><img src="assets/brand/portable-button.png" width="430" alt="YT Blaze portable exe" /></a>
 
-<sub><b>v2.0.0 — advanced release</b> &nbsp;·&nbsp; Windows 10/11 x64 &nbsp;·&nbsp; installer + portable</sub>
+<sub><b>v2.1.0 — glasshouse release</b> &nbsp;·&nbsp; Windows 10/11 x64 &nbsp;·&nbsp; installer + portable</sub>
 
 <br/>
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-ff6414?style=flat-square&logo=windows11&logoColor=white)
-![Version](https://img.shields.io/badge/version-2.0.0-22a7d8?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.1.0-22a7d8?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-ffc94d?style=flat-square)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2-e8332a?style=flat-square)
@@ -46,17 +46,17 @@ Most downloaders open a single connection and hope for the best. Blaze splits ev
 
 <br/>
 
-## ▸ Latest release — v2.0.0
+## ▸ Latest release — v2.1.0
 
-**The advanced release.** Parallel queue, retries, saved settings, richer history and a ground-up UI.
+**The glasshouse release.** A ground-up desktop interface — frosted glass, floating icon rail, layered panels — on the same 16-connection engine.
 
-[**Download the installer**](https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.0.0/ytblaze-desktop-amd64-installer.exe) &nbsp;·&nbsp; [Portable .exe](https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.0.0/YT.Blaze.exe) &nbsp;·&nbsp; [Release notes](https://github.com/DERYK-RYLOY/yt-blaze/releases/tag/v2.0.0)
+[**Download the installer**](https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.1.0/ytblaze-desktop-amd64-installer.exe) &nbsp;·&nbsp; [Portable .exe](https://github.com/DERYK-RYLOY/yt-blaze/releases/download/v2.1.0/YT.Blaze.exe) &nbsp;·&nbsp; [Release notes](https://github.com/DERYK-RYLOY/yt-blaze/releases/tag/v2.1.0)
 
-- Parallel download queue with per-item cancel, retry, open and reveal
-- Persisted settings: folder, 16-connection speed, simultaneous downloads, accent theme
-- Rich history with thumbnails, sizes and one-click reuse
-- Background metadata cache: instant estimates and no double resolution
-- Rebuilt UI: preview stage, live per-card speed/ETA, settings modal, toasts, clipboard watch
+- Frosted-glass window over an ambient indigo/steel/ember wallpaper with grain and drifting light
+- Floating icon rail: home, queue, history, folder, settings
+- Reworked hero stage, tinted-glass selection states, refined settings modal and toasts
+- Branded installer with custom artwork, dark theme and license page
+- All download, queue, history and settings behaviour unchanged
 
 ---
 

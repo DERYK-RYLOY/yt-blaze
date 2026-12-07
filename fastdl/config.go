@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by /api/health and shown in the app title bar.
-const Version = "2.0.0"
+const Version = "2.1.0"
 
 // Config holds the application configuration.
 type Config struct {
