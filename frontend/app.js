@@ -1105,3 +1105,30 @@
     healthLoop();
   })();
 })();
+
+/* Rail navigation bridges — the floating icon rail dispatches to the
+   real controls that already live in the top bar / library tabs. */
+(() => {
+  'use strict';
+  const $id = (id) => document.getElementById(id);
+  const railBtns = Array.from(document.querySelectorAll('.rail-btn[data-rail]'));
+  const setActive = (key) => {
+    railBtns.forEach((b) => b.classList.toggle('active', b.dataset.rail === key));
+  };
+  railBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.rail;
+      if (key === 'home') {
+        $id('url-input')?.focus();
+        setActive('home');
+      } else if (key === 'queue' || key === 'history') {
+        document.querySelector(`.lib-tab[data-tab="${key}"]`)?.click();
+        setActive(key);
+      } else if (key === 'folder') {
+        $id('btn-folder')?.click();
+      } else if (key === 'settings') {
+        $id('btn-settings')?.click();
+      }
+    });
+  });
+})();
